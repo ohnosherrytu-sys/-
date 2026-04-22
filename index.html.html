@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>💎 抽籤系統 - 穩定版</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+    <style>
+        :root { 
+            --tiffany: #81D8D0; 
+            --midnight: #191970;
+            --bg: #0A0F1E; 
+        }
+        body { 
+            font-family: "Microsoft JhengHei", sans-serif; 
+            background: var(--bg); color: white;
+            display: flex; flex-direction: column; align-items: center; 
+            min-height: 100vh; margin: 0; padding: 20px;
+        }
+        h1 { font-size: 2.5rem; color: var(--tiffany); text-shadow: 0 0 15px rgba(129, 216, 208, 0.5); }
+        .control-panel { 
+            background: rgba(255,255,255,0.05); padding: 20px; 
+            border-radius: 30px; border: 1px solid rgba(129, 216, 208, 0.2);
+            display: flex; gap: 15px; align-items: center; margin-bottom: 20px;
+            flex-wrap: wrap; justify-content: center; z-index: 100;
+        }
+        #machine-container {
+            width: 450px; height: 450px; 
+            background: radial-gradient(circle, #191970 0%, #000000 100%);
+            border: 5px solid var(--tiffany); border-radius: 50%; 
+            position: relative; overflow: hidden; 
+            box-shadow: 0 0 30px rgba(129, 216, 208, 0.2);
+        }
+        canvas { display: block; } /* 確保畫布顯示 */
+        .draw-btn {
+            padding: 12px 40px; font-size: 1.2rem;
+            background: linear-gradient(135deg, var(--tiffany) 0%, #5AC8FA 100%);
+            color: var(--midnight); border: none; border-radius: 50px;
+            cursor: pointer; font-weight: bold;
+        }
+        #result-display { display: flex; flex-wrap: wrap; gap: 15px; justify-content: center; margin-top: 30px; width: 100%; }
+        .win-ball {
+            width: 100px; height: 100px; border-radius: 50%; 
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            background: linear-gradient(135deg, #81D8D0 0%, #E0FFFF 100%);
+            color: var(--midnight); animation: luckyPop 0.5s ease-out;
+            box-shadow: 0 10px 20px rgba(0,0,0,0.5); border: 2px solid white;
+        }
+        .name-tag { font-size: 1.1rem; font-weight: bold; }
+        .type-tag { font-size: 0.7rem; opacity: 0.8; }
+        @keyframes luckyPop { 0% { transform: scale(0); } 100% { transform: scale(1); } }
+        .download-btn { padding: 10px 20px; background: #2ed573; color: white; border: none; border-radius: 5px; cursor: pointer; display: none; margin-top: 20px; }
+    </style>
+</head>
+<body>
+
+    <h1>💎 雅緻藍調抽籤系統</h1>
+
+    <div class="control-panel">
+        <input type="file" id="fileInput" accept=".xlsx, .xls">
+        <label>正取:</label> <input type="number" id="mainQ" value="5" style="width:50px">
+        <label>備取:</label> <input type="number" id="waitQ" value="5" style="width:50px">
+        <button class="draw-btn" id="startBtn" onclick="startDraw()">開始抽籤</button>
+    </div>
+
+    <div id="machine-container"></div>
+
+    <div id="result-display"></div>
+    <button id="downloadBtn" class="download-btn" onclick="exportResults()">📥 下載得獎名單</button>
+
+    <audio id="sound-shake" src="https://assets.mixkit.co/active_storage/sfx/2568/2568-preview.mp3" loop></audio>
+    <audio id="sound-win" src="https://assets.mixkit.co/active_storage/sfx/1992/1992-preview.mp3"></audio>
+    <audio id="sound-cheer" src="https://assets.mixkit.co/active_storage/sfx/2013/2013-preview.mp3"></audio>
+
+<script>
+    const { Engine, Render, Runner, Bodies, Composite, Vector, Body } = Matter;
+    let engine, render, runner, balls = [];
+    let names = [];
+    let winnersList = [];
+
+    // 1. 初始化物理環境 (立即執行)
+    window.onload = function() {
+        const container = document.getElementById('machine-container');
+        engine = Engine.create();
+        
+        render = Render.create({
+            element: container,
+            engine: engine,
+            options: {
+                width: 450,
+                height: 450,
+                wireframes: false,
+                background: 'transparent'
+            }
+        });
+
+        // 圓形邊界
+        const segments = 32;
+        const radius = 225;
+        for (let i = 0; i < segments; i++) {
+            const theta = (i / segments) * Math.PI * 2;
+            const nextTheta = ((i + 1) / segments) * Math.PI * 2;
+            const x = 225 + Math.cos(theta) * radius;
+            const y = 225 + Math.sin(theta) * radius;
+            const wall = Bodies.rectangle(
+                225 + Math.cos((theta + nextTheta) / 2) * (radius + 10),
+                225 + Math.sin((theta + nextTheta) / 2) * (radius + 10),
+                50, 20, { isStatic: true, angle: (theta + nextTheta) / 2 + Math.PI / 2, render: { visible: false } }
+            );
+            Composite.add(engine.world, wall);
+        }
+
+        Render.run(render);
+        runner = Runner.create();
+        Runner.run(runner, engine);
+        
+        // 預放幾顆測試球，確保你看得到
+        for(let i=0; i<15; i++) createBall("測試");
+    };
+
+    function createBall(label) {
+        const ball = Bodies.circle(
+            225 + (Math.random() - 0.5) * 100, 
+            100 + Math.random() * 100, 
+            15, 
+            { 
+                restitution: 0.8, 
+                render: { fillStyle: ['#81D8D0', '#4682B4', '#1E90FF'][Math.floor(Math.random()*3)] } 
+            }
+        );
+        balls.push(ball);
+        Composite.add(engine.world, ball);
+    }
+
+    document.getElementById('fileInput').addEventListener('change', function(e) {
+        const reader = new FileReader();
+        reader.onload = function(e) {
+            const data = new Uint8Array(e.target.result);
+            const wb = XLSX.read(data, {type: 'array'});
+            names = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], {header: 1}).map(r => r[0]).filter(n => n);
+            
+            // 清除舊球，加入新球
+            Composite.remove(engine.world, balls);
+            balls = [];
+            names.forEach(n => createBall(n));
+            alert("名單已載入，共 " + names.length + " 人");
+        };
+        reader.readAsArrayBuffer(e.target.files[0]);
+    });
+
+    async function startDraw() {
+        if (names.length === 0) return alert("請先上傳名單！");
+        const mainQ = parseInt(document.getElementById('mainQ').value) || 0;
+        const waitQ = parseInt(document.getElementById('waitQ').value) || 0;
+        const total = mainQ + waitQ;
+        
+        document.getElementById('startBtn').disabled = true;
+        document.getElementById('result-display').innerHTML = '';
+        winnersList = [];
+
+        // 搖晃動畫
+        document.getElementById('sound-shake').play();
+        const interval = setInterval(() => {
+            balls.forEach(b => {
+                Body.applyForce(b, b.position, { x: (Math.random()-0.5)*0.02, y: -Math.random()*0.03 });
+            });
+        }, 100);
+
+        await new Promise(r => setTimeout(r, 2000));
+        clearInterval(interval);
+        document.getElementById('sound-shake').pause();
+
+        let shuffled = [...names].sort(() => Math.random() - 0.5);
+        for (let i = 0; i < total && i < shuffled.length; i++) {
+            await new Promise(r => setTimeout(r, 800));
+            document.getElementById('sound-win').currentTime = 0;
+            document.getElementById('sound-win').play();
+
+            const type = i < mainQ ? "正取" : "備取";
+            winnersList.push({ "順序": i+1, "姓名": shuffled[i], "狀態": type });
+
+            const el = document.createElement('div');
+            el.className = 'win-ball';
+            el.innerHTML = `<span class="type-tag">${type}</span><span class="name-tag">${shuffled[i]}</span>`;
+            document.getElementById('result-display').appendChild(el);
+            
+            if(balls.length > 0) {
+                const b = balls.pop();
+                Composite.remove(engine.world, b);
+            }
+        }
+        document.getElementById('sound-cheer').play();
+        document.getElementById('downloadBtn').style.display = 'block';
+        document.getElementById('startBtn').disabled = false;
+    }
+
+    function exportResults() {
+        const ws = XLSX.utils.json_to_sheet(winnersList);
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, "得獎名單");
+        XLSX.writeFile(wb, "抽籤結果.xlsx");
+    }
+</script>
+</body>
+</html>
